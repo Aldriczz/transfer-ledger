@@ -1,0 +1,17 @@
+# For the temporary cluster of the workflow, which has loaded the images itself.
+image:
+  repository: transfer-ledger
+  tag: ci
+  pullPolicy: Never
+
+services:
+  ledger-api:
+    env:
+      # Invented customers with a public password. Never use this profile for a real system.
+      SPRING_PROFILES_ACTIVE: demo
+    resources: &small
+      # The machine of the workflow has two processors for everything.
+      requests: {cpu: 100m, memory: 512Mi}
+      limits: {memory: 512Mi}
+  statement-service:
+    resources: *small

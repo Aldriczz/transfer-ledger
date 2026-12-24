@@ -1,0 +1,180 @@
+spring:
+  application:
+    name: ledger-api
+  datasource:
+    url: ${DB_URL}
+    username: ${DB_USER}
+    password: ${DB_PASSWORD}
+    hikari:
+      # Give up quickly when the database is away. The default is 30 seconds.
+      connection-timeout: 3000
+      # Shorter than that. Otherwise requests that wait for one locked account hold every connection,
+      # and customers who have nothing to do with it get an error.
+      connection-init-sql: SET lock_timeout = '2s'
+  data:
+    redis:
+      url: ${REDIS_URL}
+      # Redis is a helper. A request must not wait long for it, see the class Redis.
+      connect-timeout: 500ms
+      timeout: 200ms
+      repositories:
+        enabled: false
+  jackson:
+    deserialization:
+      # Without this, 100.9 rupiah would silently become 100.
+      accept-float-as-int: false
+  kafka:
+    bootstrap-servers: ${KAFKA_BOOTSTRAP_SERVERS}
+    admin:
+      # Creates the topic at startup. When Kafka is away, give up after seconds and start anyway;
+      # the broker then creates the topic with its own defaults when the first event is sent.
+      operation-timeout: 5s
+      close-timeout: 1s
+      properties:
+        # Without this, the 4.4 client retries in a busy loop while no broker answers.
+        metadata.recovery.strategy: none
+    template:
+      # Creates a span for each send and puts the trace into the message.
+      observation-enabled: true
+    producer:
+      # The write counts only when every in-sync replica has it.
+      acks: all
+      properties:
+        # Fail within seconds when Kafka is away. The row stays in the outbox and is sent later.
+        max.block.ms: 5000
+        request.timeout.ms: 5000
+        delivery.timeout.ms: 10000
+  flyway:
+    # Wait up to half a minute for a database that is still starting.
+    connect-retries: 5
+  http:
+    clients:
+      # For calls to the bank. A payout attempt makes at most two, so ledger.payouts.lease must be longer than both.
+      connect-timeout: 1s
+      read-timeout: 3s
+  lifecycle:
+    # Time for requests in progress to finish after a stop signal.
+    timeout-per-shutdown-phase: 20s
+  task:
+    scheduling:
+      pool:
+        # With the default of one thread, a slow bank would also hold up the outbox.
+        size: 4
+      shutdown:
+        await-termination: true
+        await-termination-period: 15s
+
+server:
+  port: 3200
+  shutdown: graceful
+  request:
+    header:
+      forwarded:
+        # Spring Boot believes these headers by itself on Kubernetes. Then every caller could name an address of his own.
+        # The chart changes this when a load balancer writes them.
+        strategy: none
+
+auth:
+  # One file for each key, see the class SigningKeys.
+  keys-folder: ${AUTH_KEYS_FOLDER}
+
+# Per minute.
+limits:
+  sign-ins-per-username: 5
+  # Many customers can share one address, for example in an office or a mobile network.
+  sign-ins-per-address: 30
+  changes-per-customer: 600
+
+bank:
+  url: ${BANK_URL}
+  api-key: ${BANK_API_KEY}
+
+ledger:
+  outbox:
+    poll-delay: 500ms
+    keep-sent: 24h
+  payouts:
+    poll-delay: 500ms
+    # How long a worker owns a payout. After a crash, another worker waits this long.
+    lease: 15s
+    # Doubles after each attempt without a clear answer, up to a minute.
+    first-retry: 2s
+    # From then on operators see the payout as stuck. It is still retried.
+    stuck-after: 1m
+    # Must be shorter than the time for which the bank promises to remember a key. Later the payout is not sent
+    # again. The bank is still asked about it, and operators see it.
+    key-lifetime: 23h
+    # After two people have decided about a payout, the bank is still asked this often, for this long.
+    late-check: 10m
+    late-check-for: 7d
+  books-check:
+    # Adds up every posting. The result is a metric, and an alert follows.
+    every: 10m
+  bank-statement:
+    every: 10m
+    # A payment may be missing on the statement for this long before we call it a difference.
+    patience: 1h
+
+# Traces are sent only when OTEL_EXPORTER_OTLP_TRACES_ENDPOINT is set, for example to http://localhost:4318/v1/traces.
+# One request in ten is traced by default, see management.tracing.sampling.probability.
+management:
+  otlp:
+    metrics:
+      export:
+        # Metrics are read by Prometheus. The OpenTelemetry starter would also send them.
+        enabled: false
+  metrics:
+    distribution:
+      slo:
+        # Buckets for the answer times, so that Prometheus can work out percentiles over all instances.
+        http.server.requests: 25ms, 50ms, 100ms, 250ms, 500ms, 1s, 2s, 5s
+  observations:
+    enable:
+      # Polling the database twice a second is not worth a trace, and neither is each security filter.
+      tasks.scheduled: false
+      spring.security: false
+  endpoints:
+    web:
+      exposure:
+        include: health, prometheus
+  endpoint:
+    health:
+      probes:
+        enabled: true
+      group:
+        # Liveness asks "is this process stuck?". It must not look at the database:
+        # a restart does not repair a database, and all pods would restart together.
+        liveness:
+          include: livenessState
+        # Readiness asks "can this instance serve requests?". Kafka is left out on purpose,
+        # because transfers work without it.
+        readiness:
+          include: readinessState, db
+
+logging:
+  structured:
+    format:
+      console: ecs
+
+---
+spring:
+  config:
+    activate:
+      on-profile: demo
+  flyway:
+    locations: classpath:db/migration, classpath:db/demo
+
+ledger:
+  payouts:
+    stuck-after: 20s
+    late-check: 5s
+  books-check:
+    every: 10s
+  bank-statement:
+    every: 5s
+    patience: 30s
+
+management:
+  tracing:
+    sampling:
+      probability: 1.0

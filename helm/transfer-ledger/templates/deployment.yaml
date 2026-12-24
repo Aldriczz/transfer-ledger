@@ -1,0 +1,99 @@
+{{- range $name, $service := .Values.services }}
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ $name }}
+  labels: {{- include "ledger.labels" (list $ $name) | nindent 4 }}
+spec:
+  # No number of replicas here. The autoscaler decides it, and an upgrade must not reset it.
+  strategy:
+    rollingUpdate:
+      # Start a new pod, wait until it is ready, then stop an old one.
+      maxSurge: 1
+      maxUnavailable: 0
+  selector:
+    matchLabels: {{- include "ledger.selector" (list $ $name) | nindent 6 }}
+  template:
+    metadata:
+      labels: {{- include "ledger.labels" (list $ $name) | nindent 8 }}
+    spec:
+      # Must cover the 5 second preStop sleep and the 20 second shutdown limits in application.yml.
+      terminationGracePeriodSeconds: 45
+      {{- include "ledger.podSecurity" $ | nindent 6 }}
+      # Not all pods on one machine or in one zone, when there is a choice.
+      topologySpreadConstraints:
+        {{- range list "kubernetes.io/hostname" "topology.kubernetes.io/zone" }}
+        - topologyKey: {{ . }}
+          maxSkew: 1
+          whenUnsatisfiable: ScheduleAnyway
+          labelSelector:
+            matchLabels: {{- include "ledger.selector" (list $ $name) | nindent 14 }}
+        {{- end }}
+      containers:
+        - name: {{ $name }}
+          image: {{ include "ledger.image" (list $ $name) }}
+          imagePullPolicy: {{ $.Values.image.pullPolicy }}
+          ports:
+            - {name: http, containerPort: {{ $service.port }}}
+          env:
+            - {name: DB_URL, value: {{ $service.database | quote }}}
+            - {name: DB_USER, value: {{ $service.databaseUser }}}
+            - name: DB_PASSWORD
+              valueFrom: {secretKeyRef: {name: {{ index $.Values.secrets $name }}, key: db-password}}
+            - name: REDIS_URL
+              valueFrom: {secretKeyRef: {name: {{ index $.Values.secrets $name }}, key: redis-url}}
+            - {name: KAFKA_BOOTSTRAP_SERVERS, value: {{ $.Values.kafkaBootstrapServers | quote }}}
+            {{- if eq $name "ledger-api" }}
+            - {name: BANK_URL, value: {{ $.Values.bankUrl | quote }}}
+            - name: BANK_API_KEY
+              valueFrom: {secretKeyRef: {name: {{ index $.Values.secrets $name }}, key: bank-api-key}}
+            - {name: AUTH_KEYS_FOLDER, value: /keys}
+            {{- else }}
+            - {name: LEDGER_URL, value: "http://ledger-api:{{ (index $.Values.services "ledger-api").port }}"}
+            {{- end }}
+            {{- if $.Values.ingress.enabled }}
+            # The limit for sign-ins needs the address of the customer, and the load balancer writes it into a header.
+            # Without a load balancer this must stay off, or everybody could write his own address.
+            - {name: SERVER_REQUEST_HEADER_FORWARDED_STRATEGY, value: web-server}
+            {{- end }}
+            {{- with $.Values.tracesEndpoint }}
+            - {name: OTEL_EXPORTER_OTLP_TRACES_ENDPOINT, value: {{ . | quote }}}
+            {{- end }}
+            {{- range $key, $value := $service.env }}
+            - {name: {{ $key }}, value: {{ $value | quote }}}
+            {{- end }}
+          # Java starts slowly on a small CPU. The other probes wait until this one passes.
+          startupProbe:
+            httpGet: {path: /actuator/health/liveness, port: http}
+            periodSeconds: 2
+            failureThreshold: 90
+          # Fails: restart the container.
+          livenessProbe:
+            httpGet: {path: /actuator/health/liveness, port: http}
+            periodSeconds: 10
+            timeoutSeconds: 3
+          # Fails: send no requests to this pod, but leave it running.
+          readinessProbe:
+            httpGet: {path: /actuator/health/readiness, port: http}
+            periodSeconds: 5
+            timeoutSeconds: 4
+            failureThreshold: 2
+          lifecycle:
+            # The pod keeps serving while the cluster stops sending it requests. Then Java gets the stop signal.
+            preStop: {sleep: {seconds: 5}}
+          resources: {{- toYaml $service.resources | nindent 12 }}
+          securityContext: {{- include "ledger.containerSecurity" $ | nindent 12 }}
+          volumeMounts:
+            # The web server needs one place to write.
+            - {name: tmp, mountPath: /tmp}
+            {{- if eq $name "ledger-api" }}
+            - {name: keys, mountPath: /keys, readOnly: true}
+            {{- end }}
+      volumes:
+        - {name: tmp, emptyDir: {}}
+        {{- if eq $name "ledger-api" }}
+        - name: keys
+          secret: {secretName: {{ $.Values.secrets.signingKeys }}, defaultMode: 0440}
+        {{- end }}
+{{- end }}

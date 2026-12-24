@@ -1,0 +1,46 @@
+{{- /*
+Changes the tables before the new pods start. When it fails, the upgrade stops and the old pods keep serving.
+The old version runs with the new tables for a while, so a migration must not break it.
+*/ -}}
+{{- range $name, $service := .Values.services }}
+---
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: {{ $name }}-migrate
+  labels: {{- include "ledger.labels" (list $ (printf "%s-migrate" $name)) | nindent 4 }}
+  annotations:
+    helm.sh/hook: pre-install,pre-upgrade
+    # A failed one stays, so that somebody can read its log.
+    helm.sh/hook-delete-policy: before-hook-creation,hook-succeeded
+spec:
+  backoffLimit: 2
+  activeDeadlineSeconds: 600
+  template:
+    metadata:
+      labels: {{- include "ledger.labels" (list $ (printf "%s-migrate" $name)) | nindent 8 }}
+    spec:
+      restartPolicy: Never
+      {{- include "ledger.podSecurity" $ | nindent 6 }}
+      containers:
+        - name: migrate
+          image: {{ include "ledger.image" (list $ $name) }}
+          imagePullPolicy: {{ $.Values.image.pullPolicy }}
+          args: [migrate]
+          env:
+            - {name: DB_URL, value: {{ $service.database | quote }}}
+            - {name: DB_OWNER_USER, value: {{ $service.databaseOwner }}}
+            - name: DB_OWNER_PASSWORD
+              valueFrom: {secretKeyRef: {name: {{ $.Values.secrets.owners }}, key: {{ $service.ownerPasswordKey }}}}
+            {{- with $service.env.SPRING_PROFILES_ACTIVE }}
+            - {name: SPRING_PROFILES_ACTIVE, value: {{ . | quote }}}
+            {{- end }}
+          resources:
+            requests: {cpu: 100m, memory: 384Mi}
+            limits: {memory: 384Mi}
+          securityContext: {{- include "ledger.containerSecurity" $ | nindent 12 }}
+          volumeMounts:
+            - {name: tmp, mountPath: /tmp}
+      volumes:
+        - {name: tmp, emptyDir: {}}
+{{- end }}

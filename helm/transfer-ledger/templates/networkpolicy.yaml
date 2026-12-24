@@ -1,0 +1,40 @@
+{{- if .Values.networkPolicy.enabled }}
+{{- range $name, $service := .Values.services }}
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: {{ $name }}
+  labels: {{- include "ledger.labels" (list $ $name) | nindent 4 }}
+spec:
+  podSelector:
+    matchLabels: {{- include "ledger.selector" (list $ $name) | nindent 6 }}
+  policyTypes: [Ingress, Egress]
+  ingress:
+    - from:
+        {{- range $.Values.networkPolicy.callersFrom }}
+        - namespaceSelector: {matchLabels: {kubernetes.io/metadata.name: {{ . }}}}
+        {{- end }}
+        {{- if eq $name "ledger-api" }}
+        # It reads the public keys, and the history for a rebuild.
+        - podSelector:
+            matchLabels: {{- include "ledger.selector" (list $ "statement-service") | nindent 14 }}
+        {{- end }}
+      ports:
+        - {protocol: TCP, port: http}
+  egress:
+    # Names of other machines.
+    - to:
+        - namespaceSelector: {matchLabels: {kubernetes.io/metadata.name: kube-system}}
+      ports:
+        - {protocol: UDP, port: 53}
+        - {protocol: TCP, port: 53}
+    {{- range concat $service.connectsTo (ternary (list "traces") list (ne $.Values.tracesEndpoint "")) }}
+    {{- $target := index $.Values.networkPolicy.targets . }}
+    # {{ . }}
+    - to: {{- toYaml $target.to | nindent 8 }}
+      ports:
+        - {protocol: TCP, port: {{ $target.port }}}
+    {{- end }}
+{{- end }}
+{{- end }}

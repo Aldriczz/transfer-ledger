@@ -1,0 +1,29 @@
+{{- range $name, $service := .Values.services }}
+---
+apiVersion: autoscaling/v2
+kind: HorizontalPodAutoscaler
+metadata:
+  name: {{ $name }}
+  labels: {{- include "ledger.labels" (list $ $name) | nindent 4 }}
+spec:
+  scaleTargetRef: {apiVersion: apps/v1, kind: Deployment, name: {{ $name }}}
+  # Each pod of a service opens up to 10 connections to its database.
+  minReplicas: {{ $service.replicas.min }}
+  maxReplicas: {{ $service.replicas.max }}
+  metrics:
+    - type: Resource
+      resource:
+        name: cpu
+        target: {type: Utilization, averageUtilization: {{ $.Values.autoscaling.targetCpu }}}
+---
+# When machines are replaced, at most one pod of a service goes away at a time.
+apiVersion: policy/v1
+kind: PodDisruptionBudget
+metadata:
+  name: {{ $name }}
+  labels: {{- include "ledger.labels" (list $ $name) | nindent 4 }}
+spec:
+  maxUnavailable: 1
+  selector:
+    matchLabels: {{- include "ledger.selector" (list $ $name) | nindent 6 }}
+{{- end }}

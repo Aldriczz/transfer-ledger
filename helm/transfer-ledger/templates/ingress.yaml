@@ -1,0 +1,26 @@
+{{- if .Values.ingress.enabled }}
+apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata:
+  name: transfer-ledger
+  labels: {{- include "ledger.labels" (list $ "ingress") | nindent 4 }}
+  {{- with .Values.ingress.annotations }}
+  annotations: {{- toYaml . | nindent 4 }}
+  {{- end }}
+spec:
+  ingressClassName: {{ .Values.ingress.className }}
+  tls:
+    - secretName: {{ .Values.ingress.tlsSecret }}
+      hosts: {{ values .Values.ingress.hosts | sortAlpha | toJson }}
+  rules:
+    {{- range $name, $service := .Values.services }}
+    - host: {{ index $.Values.ingress.hosts $name }}
+      http:
+        paths:
+          {{- range $service.publicPaths }}
+          - path: {{ . }}
+            pathType: Prefix
+            backend: {service: {name: {{ $name }}, port: {name: http}}}
+          {{- end }}
+    {{- end }}
+{{- end }}

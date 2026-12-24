@@ -1,0 +1,41 @@
+spring:
+  application:
+    name: bank-simulator
+  lifecycle:
+    timeout-per-shutdown-phase: 20s
+
+server:
+  port: 3202
+  shutdown: graceful
+
+bank:
+  api-key: ${BANK_API_KEY}
+  # Longer than the ledger waits for an answer (3 seconds).
+  silence: 5s
+
+management:
+  otlp:
+    metrics:
+      export:
+        # Metrics are read from the services, not sent. Only traces use OTLP.
+        enabled: false
+  endpoint:
+    health:
+      probes:
+        enabled: true
+
+logging:
+  structured:
+    format:
+      console: ecs
+
+---
+spring:
+  config:
+    activate:
+      on-profile: demo
+
+management:
+  tracing:
+    sampling:
+      probability: 1.0

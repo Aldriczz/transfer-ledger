@@ -1,0 +1,19 @@
+.gradle/
+build/
+.env
+logs/
+.idea/
+.vscode/
+*.iml
+tools/
+
+# Private keys for signing tokens, from scripts/new-signing-key.sh.
+keys/
+*.pem
+
+# The state of Terraform and the values of one installation.
+.terraform/
+*.tfstate*
+*.tfplan
+*.tfvars
+backend.hcl

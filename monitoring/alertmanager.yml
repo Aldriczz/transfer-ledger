@@ -1,0 +1,24 @@
+# Decides who hears about an alert, and how often.
+route:
+  receiver: tickets
+  group_by: [alertname]
+  # Wait a moment, so that alerts that belong together come in one message.
+  group_wait: 10s
+  group_interval: 1m
+  repeat_interval: 12h
+  routes:
+    - matchers: [severity = page]
+      receiver: on-call
+      repeat_interval: 1h
+
+# A service that is down also stops reporting. One message about it is enough.
+inhibit_rules:
+  - source_matchers: [alertname = ServiceDown]
+    target_matchers: [alertname =~ "ManyErrors|SlowAnswers"]
+    equal: [job]
+
+# The demo has nobody to call, so these only appear on the page of Alertmanager. A company would add
+# its mail server, chat or paging service here.
+receivers:
+  - name: tickets
+  - name: on-call

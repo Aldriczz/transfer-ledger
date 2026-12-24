@@ -1,0 +1,105 @@
+spring:
+  application:
+    name: statement-service
+  datasource:
+    url: ${DB_URL}
+    username: ${DB_USER}
+    password: ${DB_PASSWORD}
+    hikari:
+      # Give up quickly when the database is away. The default is 30 seconds.
+      connection-timeout: 3000
+  data:
+    redis:
+      url: ${REDIS_URL}
+      # Redis is a helper. A request must not wait long for it, see the class Redis.
+      connect-timeout: 500ms
+      timeout: 200ms
+      repositories:
+        enabled: false
+  jackson:
+    deserialization:
+      # An event without a balance is a bad event, not an event with balance 0.
+      fail-on-missing-creator-properties: true
+  kafka:
+    bootstrap-servers: ${KAFKA_BOOTSTRAP_SERVERS}
+    admin:
+      # Creates the topics at startup. When Kafka is away, give up after seconds and start anyway.
+      operation-timeout: 5s
+      close-timeout: 1s
+      properties:
+        # Without this, the 4.4 client retries in a busy loop while no broker answers.
+        metadata.recovery.strategy: none
+    listener:
+      # One thread for each partition, see KafkaConfig. Kafka cannot use more than that in one group.
+      concurrency: 3
+      # Continues the trace that arrives in the message.
+      observation-enabled: true
+    consumer:
+      # All instances share this group, so each event goes to one of them.
+      group-id: statement-service
+      # A new group starts with the oldest event, not with the next one.
+      auto-offset-reset: earliest
+  flyway:
+    # Wait up to half a minute for a database that is still starting.
+    connect-retries: 5
+  lifecycle:
+    # Time for requests in progress to finish after a stop signal.
+    timeout-per-shutdown-phase: 20s
+
+server:
+  port: 3201
+  shutdown: graceful
+  request:
+    header:
+      forwarded:
+        # Spring Boot believes these headers by itself on Kubernetes. Then every caller could name an address of his own.
+        # The chart changes this when a load balancer writes them.
+        strategy: none
+
+ledger:
+  # The public keys for checking tokens come from there.
+  url: ${LEDGER_URL}
+
+# Traces are sent only when OTEL_EXPORTER_OTLP_TRACES_ENDPOINT is set. See the same section in ledger-api.
+management:
+  otlp:
+    metrics:
+      export:
+        enabled: false
+  metrics:
+    distribution:
+      slo:
+        http.server.requests: 25ms, 50ms, 100ms, 250ms, 500ms, 1s, 2s, 5s
+  observations:
+    enable:
+      spring.security: false
+  endpoints:
+    web:
+      exposure:
+        include: health, prometheus
+  endpoint:
+    health:
+      probes:
+        enabled: true
+      group:
+        liveness:
+          include: livenessState
+        # Statements can be read without Kafka, so Kafka is not part of readiness.
+        readiness:
+          include: readinessState, db
+
+logging:
+  structured:
+    format:
+      console: ecs
+
+---
+spring:
+  config:
+    activate:
+      on-profile: demo
+
+management:
+  tracing:
+    sampling:
+      probability: 1.0

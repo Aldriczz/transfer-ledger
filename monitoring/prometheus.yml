@@ -1,0 +1,23 @@
+# For the demo on one computer, see scripts/monitoring.sh. In Kubernetes, the chart describes the same things
+# for the Prometheus Operator.
+global:
+  scrape_interval: 5s
+  evaluation_interval: 5s
+
+rule_files:
+  - ../helm/transfer-ledger/files/alerts.yml
+
+alerting:
+  alertmanagers:
+    - static_configs:
+        - targets: ["127.0.0.1:9093"]
+
+scrape_configs:
+  - job_name: ledger-api
+    metrics_path: /actuator/prometheus
+    static_configs:
+      - targets: ["127.0.0.1:3200"]
+  - job_name: statement-service
+    metrics_path: /actuator/prometheus
+    static_configs:
+      - targets: ["127.0.0.1:3201"]

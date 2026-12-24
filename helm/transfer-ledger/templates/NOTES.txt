@@ -1,0 +1,10 @@
+The services start now. See when they are ready:
+
+  kubectl --namespace {{ .Release.Namespace }} rollout status deployment/ledger-api deployment/statement-service
+
+{{ if not .Values.ingress.enabled -}}
+They have no address outside the cluster. To open the operations page from here:
+
+  kubectl --namespace {{ .Release.Namespace }} port-forward service/ledger-api 3200:3200
+  http://localhost:3200/dashboard/index.html
+{{- end }}

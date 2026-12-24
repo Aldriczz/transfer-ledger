@@ -1,0 +1,149 @@
+# For local use. Before the first start:
+#   copy .env.example to .env and fill it in
+#   bash scripts/new-signing-key.sh keys
+#   on Linux also: chmod 644 keys/*.pem, because the services run as another user
+# Then: docker compose up --build
+services:
+  postgres:
+    image: postgres:18.7
+    environment:
+      POSTGRES_PASSWORD: ${DB_PASSWORD:?set it in .env}
+      LEDGER_OWNER_PASSWORD: ${LEDGER_OWNER_PASSWORD:?set it in .env}
+      LEDGER_SERVICE_PASSWORD: ${LEDGER_SERVICE_PASSWORD:?set it in .env}
+      STATEMENT_OWNER_PASSWORD: ${STATEMENT_OWNER_PASSWORD:?set it in .env}
+      STATEMENT_SERVICE_PASSWORD: ${STATEMENT_SERVICE_PASSWORD:?set it in .env}
+    volumes:
+      # Creates the databases and their users, once.
+      - ./db/setup.sh:/docker-entrypoint-initdb.d/setup.sh:ro
+      - ./db/setup.sql:/setup/setup.sql:ro
+      - postgres-data:/var/lib/postgresql
+    healthcheck:
+      # -h makes it wait for the real start. The setup phase does not listen on the network.
+      test: pg_isready -h 127.0.0.1 -U postgres -d statements
+      interval: 3s
+      retries: 20
+
+  kafka:
+    image: apache/kafka:4.4.0
+    environment:
+      KAFKA_NODE_ID: 1
+      KAFKA_PROCESS_ROLES: broker,controller
+      KAFKA_LISTENERS: PLAINTEXT://:9092,CONTROLLER://:9093
+      KAFKA_ADVERTISED_LISTENERS: PLAINTEXT://kafka:9092
+      KAFKA_LISTENER_SECURITY_PROTOCOL_MAP: PLAINTEXT:PLAINTEXT,CONTROLLER:PLAINTEXT
+      KAFKA_CONTROLLER_LISTENER_NAMES: CONTROLLER
+      KAFKA_CONTROLLER_QUORUM_VOTERS: 1@localhost:9093
+      # One broker cannot hold more than one copy.
+      KAFKA_OFFSETS_TOPIC_REPLICATION_FACTOR: 1
+      KAFKA_TRANSACTION_STATE_LOG_REPLICATION_FACTOR: 1
+      KAFKA_TRANSACTION_STATE_LOG_MIN_ISR: 1
+      KAFKA_SHARE_COORDINATOR_STATE_TOPIC_REPLICATION_FACTOR: 1
+      KAFKA_SHARE_COORDINATOR_STATE_TOPIC_MIN_ISR: 1
+      KAFKA_LOG_DIRS: /var/lib/kafka/data
+    volumes:
+      # The ledger marks an event as sent once Kafka has it. A new container must not lose it.
+      - kafka-data:/var/lib/kafka/data
+
+  # Counts the limits and remembers ended tokens. The services also work without it.
+  redis:
+    image: redis:8.12.2
+    # Nothing here has to survive a restart.
+    command: redis-server --save "" --appendonly no
+
+  # Creates and changes the tables with the owner of the database, then ends.
+  ledger-migrate:
+    image: transfer-ledger/ledger-api
+    build:
+      context: .
+      args:
+        SERVICE: ledger-api
+    command: migrate
+    environment:
+      SPRING_PROFILES_ACTIVE: demo
+      DB_URL: jdbc:postgresql://postgres:5432/ledger
+      DB_OWNER_USER: ledger_owner
+      DB_OWNER_PASSWORD: ${LEDGER_OWNER_PASSWORD}
+    depends_on:
+      postgres:
+        condition: service_healthy
+
+  ledger-api:
+    image: transfer-ledger/ledger-api
+    ports:
+      - "127.0.0.1:3200:3200"
+    environment:
+      SPRING_PROFILES_ACTIVE: demo
+      DB_URL: jdbc:postgresql://postgres:5432/ledger
+      DB_USER: ledger_service
+      DB_PASSWORD: ${LEDGER_SERVICE_PASSWORD}
+      KAFKA_BOOTSTRAP_SERVERS: kafka:9092
+      REDIS_URL: redis://redis:6379
+      AUTH_KEYS_FOLDER: /keys
+      BANK_URL: http://bank-simulator:3202
+      BANK_API_KEY: ${BANK_API_KEY:?set it in .env}
+      OTEL_EXPORTER_OTLP_TRACES_ENDPOINT: http://jaeger:4318/v1/traces
+    volumes:
+      - ./keys:/keys:ro
+    depends_on:
+      ledger-migrate:
+        condition: service_completed_successfully
+      # Kafka only needs to be started. The ledger works without it.
+      kafka:
+        condition: service_started
+
+  statement-migrate:
+    image: transfer-ledger/statement-service
+    build:
+      context: .
+      args:
+        SERVICE: statement-service
+    command: migrate
+    environment:
+      DB_URL: jdbc:postgresql://postgres:5432/statements
+      DB_OWNER_USER: statement_owner
+      DB_OWNER_PASSWORD: ${STATEMENT_OWNER_PASSWORD}
+    depends_on:
+      postgres:
+        condition: service_healthy
+
+  statement-service:
+    image: transfer-ledger/statement-service
+    ports:
+      - "127.0.0.1:3201:3201"
+    environment:
+      DB_URL: jdbc:postgresql://postgres:5432/statements
+      DB_USER: statement_service
+      DB_PASSWORD: ${STATEMENT_SERVICE_PASSWORD}
+      KAFKA_BOOTSTRAP_SERVERS: kafka:9092
+      REDIS_URL: redis://redis:6379
+      LEDGER_URL: http://ledger-api:3200
+      OTEL_EXPORTER_OTLP_TRACES_ENDPOINT: http://jaeger:4318/v1/traces
+    depends_on:
+      statement-migrate:
+        condition: service_completed_successfully
+      kafka:
+        condition: service_started
+
+  # Stands for a bank outside this system. The demo profile lets the operations page break it.
+  bank-simulator:
+    build:
+      context: .
+      args:
+        SERVICE: bank-simulator
+    environment:
+      SPRING_PROFILES_ACTIVE: demo
+      BANK_API_KEY: ${BANK_API_KEY}
+      OTEL_EXPORTER_OTLP_TRACES_ENDPOINT: http://jaeger:4318/v1/traces
+
+  # Shows traces at http://localhost:16686 and keeps them in memory.
+  jaeger:
+    image: jaegertracing/jaeger:2.23.0
+    ports:
+      - "127.0.0.1:16686:16686"
+    environment:
+      # Inside a container, "localhost" would hide it from the other containers.
+      JAEGER_LISTEN_HOST: 0.0.0.0
+
+volumes:
+  postgres-data:
+  kafka-data:

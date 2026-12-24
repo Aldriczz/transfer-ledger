@@ -1,0 +1,84 @@
+image:
+  # Followed by the name of the service, for example .../transfer-ledger/ledger-api.
+  repository: ghcr.io/aldriczz/transfer-ledger
+  # Required: the hash of the commit to install. There is no moving name like "latest", so pods never change by themselves.
+  tag: ""
+  pullPolicy: IfNotPresent
+  pullSecrets: []
+
+# Names of secrets that must exist before the first install. Their values are never in this repository.
+secrets:
+  # Keys: db-password, redis-url (it can contain a password), bank-api-key (only the ledger).
+  ledger-api: ledger-api
+  statement-service: statement-service
+  # Keys: ledger-owner-password, statement-owner-password. Only the migration step can read it.
+  owners: database-owners
+  # One file for each key, for example 2026-12-24T1200Z.pem, see scripts/new-signing-key.sh.
+  # A changed secret reaches the running pods within about two minutes, without a restart.
+  signingKeys: signing-keys
+
+kafkaBootstrapServers: kafka:9092
+bankUrl: http://bank-simulator:3202
+# For example http://otel-collector:4318/v1/traces. Empty: no traces.
+tracesEndpoint: ""
+
+services:
+  ledger-api:
+    port: 3200
+    database: jdbc:postgresql://postgres:5432/ledger
+    databaseUser: ledger_service
+    databaseOwner: ledger_owner
+    ownerPasswordKey: ledger-owner-password
+    env: {}
+    # What it may connect to, see networkPolicy.targets.
+    connectsTo: [database, kafka, redis, bank]
+    # What the load balancer passes on. /actuator is never in this list.
+    publicPaths: [/auth, /.well-known/jwks.json, /accounts, /transfers, /payouts, /reconciliation, /operations, /dashboard]
+    replicas: {min: 2, max: 6}
+    resources: &resources
+      requests: {cpu: 200m, memory: 512Mi}
+      limits: {cpu: "1", memory: 512Mi}
+  statement-service:
+    port: 3201
+    database: jdbc:postgresql://postgres:5432/statements
+    databaseUser: statement_service
+    databaseOwner: statement_owner
+    ownerPasswordKey: statement-owner-password
+    env: {}
+    connectsTo: [database, kafka, redis, ledger]
+    publicPaths: [/accounts, /operations]
+    # More than three pods only help with reading statements, because the topic has three partitions.
+    replicas: {min: 2, max: 4}
+    resources: *resources
+
+autoscaling:
+  # Percent of the requested processor time. A pod starts slowly, so it has to start early.
+  targetCpu: 70
+
+networkPolicy:
+  enabled: true
+  # Namespaces whose pods may call the services: the load balancer and Prometheus.
+  callersFrom: [ingress-nginx, monitoring]
+  # In a cloud these are address ranges: to: [{ipBlock: {cidr: 10.0.0.0/16}}]
+  targets:
+    database: {port: 5432, to: [{podSelector: {matchLabels: {app: postgres}}}]}
+    kafka: {port: 9092, to: [{podSelector: {matchLabels: {app: kafka}}}]}
+    redis: {port: 6379, to: [{podSelector: {matchLabels: {app: redis}}}]}
+    bank: {port: 3202, to: [{podSelector: {matchLabels: {app: bank-simulator}}}]}
+    ledger: {port: 3200, to: [{podSelector: {matchLabels: {app.kubernetes.io/component: ledger-api}}}]}
+    traces: {port: 4318, to: [{podSelector: {matchLabels: {app: otel-collector}}}]}
+
+ingress:
+  enabled: false
+  className: nginx
+  annotations: {}
+  # Both services have paths under /accounts, so each needs a name of its own.
+  hosts:
+    ledger-api: ledger.example.com
+    statement-service: statements.example.com
+  tlsSecret: transfer-ledger-tls
+
+monitoring:
+  # Needs the Prometheus Operator in the cluster, and Grafana with its sidecar for the dashboard.
+  enabled: false
+  labels: {release: prometheus}

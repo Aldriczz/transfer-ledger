@@ -1,0 +1,12 @@
+{{- range $name, $service := .Values.services }}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ $name }}
+  labels: {{- include "ledger.labels" (list $ $name) | nindent 4 }}
+spec:
+  selector: {{- include "ledger.selector" (list $ $name) | nindent 4 }}
+  ports:
+    - {name: http, port: {{ $service.port }}, targetPort: http}
+{{- end }}

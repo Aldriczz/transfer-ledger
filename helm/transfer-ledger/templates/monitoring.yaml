@@ -1,0 +1,33 @@
+{{- if .Values.monitoring.enabled }}
+{{- range $name, $service := .Values.services }}
+---
+apiVersion: monitoring.coreos.com/v1
+kind: ServiceMonitor
+metadata:
+  name: {{ $name }}
+  labels: {{- merge (dict) $.Values.monitoring.labels (include "ledger.labels" (list $ $name) | fromYaml) | toYaml | nindent 4 }}
+spec:
+  selector:
+    matchLabels: {{- include "ledger.selector" (list $ $name) | nindent 6 }}
+  endpoints:
+    - {port: http, path: /actuator/prometheus, interval: 15s}
+{{- end }}
+---
+apiVersion: monitoring.coreos.com/v1
+kind: PrometheusRule
+metadata:
+  name: transfer-ledger
+  labels: {{- merge (dict) .Values.monitoring.labels (include "ledger.labels" (list $ "monitoring") | fromYaml) | toYaml | nindent 4 }}
+spec: {{- .Files.Get "files/alerts.yml" | fromYaml | toYaml | nindent 2 }}
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: transfer-ledger-dashboard
+  labels:
+    {{- include "ledger.labels" (list $ "monitoring") | nindent 4 }}
+    # The sidecar of Grafana loads every ConfigMap with this label.
+    grafana_dashboard: "1"
+data:
+  transfer-ledger.json: {{ .Files.Get "files/dashboard.json" | toJson }}
+{{- end }}

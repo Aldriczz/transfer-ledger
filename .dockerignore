@@ -1,0 +1,14 @@
+**/build
+.gradle
+.git
+.github
+.env
+helm
+monitoring
+terraform
+docs
+keys
+db
+*.md
+tools
+load

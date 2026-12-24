@@ -1,0 +1,162 @@
+<!doctype html>
+<html lang="en">
+<head>
+	<meta charset="utf-8">
+	<meta name="viewport" content="width=device-width, initial-scale=1">
+	<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self'; font-src 'self'; connect-src 'self'; img-src data:; form-action 'none'; base-uri 'none'">
+	<title>Operations - Transfer Ledger</title>
+	<link rel="icon" href="data:,">
+	<link rel="preload" href="fonts/IBMPlexSans-SemiBold-Latin1.woff2" as="font" type="font/woff2" crossorigin>
+	<link rel="stylesheet" href="dashboard.css">
+	<script type="module" src="dashboard.js"></script>
+</head>
+<body>
+<div class="paper">
+	<header class="top">
+		<p class="product">Transfer Ledger <span>Operations</span></p>
+		<div class="controls" id="controls" hidden>
+			<p id="freshness">Reading the ledger</p>
+			<button type="button" id="pause">Pause updates</button>
+			<button type="button" id="logout">Log out</button>
+		</div>
+	</header>
+
+	<main>
+		<noscript><p>This page needs JavaScript.</p></noscript>
+
+		<form id="login" class="login" hidden>
+			<h1>Operator login</h1>
+			<p>This page shows where all the money is and which payouts need a person.</p>
+			<label for="username">Username</label>
+			<input id="username" name="username" autocomplete="username" autocapitalize="none" spellcheck="false" required maxlength="50">
+			<label for="password">Password</label>
+			<input id="password" name="password" type="password" autocomplete="current-password" required maxlength="72">
+			<p id="login-problem" class="problem" role="alert"></p>
+			<button type="submit" class="main-action">Log in</button>
+		</form>
+
+		<div id="page" hidden>
+			<section class="verdict" aria-labelledby="verdict">
+				<div role="status">
+					<h1 id="verdict">Reading the ledger</h1>
+					<p id="verdict-detail">The first numbers arrive in a moment.</p>
+				</div>
+				<p id="connection-problem" class="problem" role="alert"></p>
+
+				<div class="money" id="money" hidden>
+					<p class="came-in"><span id="came-in" class="amount"></span> came in from outside. It is now here:</p>
+					<div class="strip" aria-hidden="true">
+						<i class="with-customers" id="strip-customers"></i><i class="in-transit" id="strip-transit"></i><i class="paid-out" id="strip-paid"></i>
+					</div>
+					<dl class="places">
+						<div><dt><i class="swatch with-customers"></i>With customers</dt><dd id="with-customers" class="amount"></dd></div>
+						<div><dt><i class="swatch in-transit"></i>On its way to the bank</dt><dd id="in-transit" class="amount"></dd></div>
+						<div><dt><i class="swatch paid-out"></i>Paid out</dt><dd id="paid-out" class="amount"></dd></div>
+					</dl>
+					<p id="missing" class="problem"></p>
+				</div>
+			</section>
+
+			<div class="columns">
+				<div>
+					<section aria-labelledby="stuck-title">
+						<h2 id="stuck-title">Payouts that need a look</h2>
+						<p id="stuck-empty" class="empty">None. A payout appears here when the bank refuses the request, or gives no clear answer for too long. It is retried all the time.</p>
+						<p id="action-problem" class="problem" role="alert"></p>
+						<ul id="stuck" class="stuck"></ul>
+					</section>
+
+					<section id="decisions-section" aria-labelledby="decisions-title" hidden>
+						<h2 id="decisions-title">Decided by two people</h2>
+						<ul id="decisions" class="decisions"></ul>
+					</section>
+
+					<section aria-labelledby="payouts-title">
+						<h2 id="payouts-title">Latest payouts</h2>
+						<p id="payouts-empty" class="empty">No payouts yet. The first one appears here as soon as a customer asks for it.</p>
+						<table id="payouts-table" role="table" hidden>
+							<thead role="rowgroup"><tr role="row"><th role="columnheader" scope="col">State</th><th role="columnheader" scope="col">To</th><th role="columnheader" scope="col" class="number">Amount</th><th role="columnheader" scope="col">What happened</th><th role="columnheader" scope="col" class="number">Asked</th></tr></thead>
+							<tbody role="rowgroup" id="payouts"></tbody>
+						</table>
+					</section>
+				</div>
+
+				<div>
+					<section aria-labelledby="bank-title">
+						<h2 id="bank-title">The bank</h2>
+						<p id="bank-state" class="bank-state">Asking the bank</p>
+						<dl class="compare">
+							<div><dt>Paid, says the bank</dt><dd id="bank-paid" class="amount">unknown</dd></div>
+							<div><dt>Paid, say our books</dt><dd id="books-paid" class="amount"></dd></div>
+							<div class="difference"><dt>Difference</dt><dd id="bank-difference" class="amount">unknown</dd></div>
+						</dl>
+						<p id="bank-explanation" class="hint"></p>
+					</section>
+
+					<section aria-labelledby="statement-title">
+						<h2 id="statement-title">Statement of the bank</h2>
+						<p id="statement"></p>
+						<ul id="differences" class="differences"></ul>
+						<div id="restart" hidden>
+							<p class="problem">Payments may be missing here. Compare them by hand with the bank before you clear this.</p>
+							<button type="button" id="clear-restart">We have compared them</button>
+						</div>
+						<button type="button" id="read-statement">Read the statement now</button>
+						<p id="statement-problem" class="problem" role="alert"></p>
+					</section>
+
+					<section id="faults" aria-labelledby="faults-title" hidden>
+						<h2 id="faults-title">Break the bank <span class="hint">Demo only</span></h2>
+						<div class="faults" id="fault-buttons"></div>
+						<p id="fault-problem" class="problem" role="alert"></p>
+					</section>
+
+					<section aria-labelledby="events-title">
+						<h2 id="events-title">Events for other services</h2>
+						<p id="outbox"></p>
+					</section>
+
+					<section aria-labelledby="check-title">
+						<h2 id="check-title">Full check</h2>
+						<p>Adds up every posting ever written and compares the sums with the balances, payouts and refunds.</p>
+						<button type="button" id="check">Check every posting</button>
+						<p id="check-result" role="status"></p>
+					</section>
+				</div>
+			</div>
+
+			<section aria-labelledby="movements-title">
+				<h2 id="movements-title">Latest movements of money</h2>
+				<p id="movements-empty" class="empty">No money has moved yet.</p>
+				<table id="movements-table" role="table" hidden>
+					<thead role="rowgroup"><tr role="row"><th role="columnheader" scope="col">Kind</th><th role="columnheader" scope="col">From</th><th role="columnheader" scope="col">To</th><th role="columnheader" scope="col" class="number">Amount</th><th role="columnheader" scope="col" class="number">Time</th></tr></thead>
+					<tbody role="rowgroup" id="movements"></tbody>
+				</table>
+			</section>
+		</div>
+	</main>
+
+	<dialog id="decide" aria-labelledby="decide-title">
+		<form id="decide-form">
+			<h2 id="decide-title">Decide what happened</h2>
+			<p id="decide-payout"></p>
+			<p>Ask the bank first, by phone or mail. Nothing moves until a second operator approves.</p>
+			<fieldset>
+				<legend>What does the bank say?</legend>
+				<label><input type="radio" name="outcome" value="PAID" required> It was paid</label>
+				<label><input type="radio" name="outcome" value="FAILED"> It was not paid. The customer gets the money back</label>
+			</fieldset>
+			<label for="reason">Who said it, and the reference number</label>
+			<input id="reason" name="reason" required maxlength="200" autocomplete="off">
+			<p id="decide-problem" class="problem" role="alert"></p>
+			<div class="actions">
+				<button type="submit" class="main-action">Propose</button>
+				<button type="button" id="decide-cancel">Cancel</button>
+			</div>
+		</form>
+	</dialog>
+
+	<footer>Practice project with invented customers. No real money.</footer>
+</div>
+</body>
+</html>

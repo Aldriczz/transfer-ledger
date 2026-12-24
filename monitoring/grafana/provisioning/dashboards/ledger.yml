@@ -1,0 +1,9 @@
+apiVersion: 1
+providers:
+  - name: Transfer Ledger
+    type: file
+    # Changes belong into the file and not into the browser.
+    allowUiUpdates: false
+    options:
+      # Set by scripts/monitoring.sh.
+      path: $DASHBOARDS

@@ -1,0 +1,46 @@
+plugins {
+	id 'org.springframework.boot' version '4.2.1' apply false
+	id 'io.spring.dependency-management' version '1.1.7' apply false
+}
+
+subprojects {
+	apply plugin: 'java'
+	apply plugin: 'io.spring.dependency-management'
+
+	java {
+		toolchain {
+			languageVersion = JavaLanguageVersion.of(25)
+		}
+	}
+
+	repositories {
+		mavenCentral()
+	}
+
+	dependencyManagement {
+		imports {
+			mavenBom org.springframework.boot.gradle.plugin.SpringBootPlugin.BOM_COORDINATES
+			mavenBom 'io.zonky.test.postgres:embedded-postgres-binaries-bom:18.7.0'
+		}
+		dependencies {
+			dependency 'io.zonky.test:embedded-postgres:2.2.3'
+			dependency 'org.springdoc:springdoc-openapi-starter-webmvc-ui:3.3.0'
+		}
+	}
+
+	tasks.withType(JavaCompile).configureEach {
+		// Keeps parameter names in the class files. Spring reads them to bind path variables.
+		options.compilerArgs << '-parameters'
+	}
+
+	tasks.withType(Test).configureEach {
+		useJUnitPlatform()
+		maxHeapSize = '512m'
+		// PostgreSQL and Kafka unpack here instead of the user's temp folder, so "clean" removes it all.
+		systemProperty 'java.io.tmpdir', temporaryDir
+		testLogging {
+			events 'passed', 'failed', 'skipped'
+			exceptionFormat = 'short'
+		}
+	}
+}

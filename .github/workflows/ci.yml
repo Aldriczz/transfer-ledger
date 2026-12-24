@@ -1,0 +1,224 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+    paths-ignore: ["**.md", "docs/**"]
+  pull_request:
+    paths-ignore: ["**.md", "docs/**"]
+  workflow_dispatch:
+
+# A new push stops the run of the one before. Nobody needs its result any more.
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+# Actions are pinned to a commit, because a tag can be moved to other code later.
+jobs:
+  test:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    services:
+      redis:
+        image: redis:8.12.2
+        ports: ["6391:6379"]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
+        with:
+          distribution: temurin
+          java-version: 25
+      # Keeps the downloaded libraries between runs.
+      - uses: gradle/actions/setup-gradle@e8fca55a592a1b6a1217db26eec54c8faaf5aceb # v6.5.0
+        with:
+          cache-provider: basic
+      # The tests start their own PostgreSQL and Kafka.
+      - run: sh gradlew test
+        env:
+          # A missing Redis is an error here and not a reason to skip tests.
+          REDIS_REQUIRED: "true"
+
+  # Everything that can be checked without running it. Needs no account and no cluster.
+  configuration:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    env:
+      KUBECONFORM: ghcr.io/yannh/kubeconform:v0.8.0
+      CRDS: https://raw.githubusercontent.com/datreeio/CRDs-catalog/949aa8790a8382b195262b7b0655f7c91989fb62/{{.Group}}/{{.ResourceKind}}_{{.ResourceAPIVersion}}.json
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: azure/setup-helm@2f5e7bc67f1f9972ab16657bb795f36d8f04de0e # v5.1.0
+        with:
+          version: v4.3.3
+      - uses: hashicorp/setup-terraform@dfe3c3f87815947d99a8997f908cb6525fc44e9e # v4.0.1
+        with:
+          terraform_version: 1.17.3
+
+      - name: Helm chart
+        run: |
+          helm lint --strict helm/transfer-ledger -f helm/test-cluster/values.yaml
+          if helm template ledger helm/transfer-ledger >/dev/null; then echo "the chart must ask for a version"; exit 1; fi
+          validate() { docker run --rm -i "$KUBECONFORM" -strict -summary -kubernetes-version 1.36.0 -schema-location default -schema-location "$CRDS"; }
+          helm template ledger helm/transfer-ledger -f helm/test-cluster/values.yaml | validate
+          helm template ledger helm/transfer-ledger \
+            --set image.tag=ci,ingress.enabled=true,monitoring.enabled=true,tracesEndpoint=http://otel-collector:4318/v1/traces | validate
+          validate <helm/test-cluster/namespace.yaml
+          validate <helm/test-cluster/platform.yaml
+
+      - name: Alerts
+        run: |
+          docker run --rm -v "$PWD:/work" -w /work --entrypoint promtool prom/prometheus:v3.17.0 test rules monitoring/alerts.test.yml
+          docker run --rm -v "$PWD:/work" -w /work --entrypoint amtool prom/alertmanager:v0.35.1 check-config monitoring/alertmanager.yml
+
+      - name: Scripts
+        run: docker run --rm -v "$PWD:/work" -w /work koalaman/shellcheck:v0.12.0 scripts/*.sh db/setup.sh
+
+      # The tests use invented answers from AWS, so nothing is created and nothing costs money.
+      - name: Terraform
+        working-directory: terraform
+        run: |
+          terraform fmt -check -recursive
+          terraform init -backend=false -input=false
+          terraform validate
+          terraform test
+
+  deploy:
+    needs: [test, configuration]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 35
+    env:
+      NAMESPACE: transfer-ledger
+      SERVICES: ledger-api statement-service bank-simulator
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: azure/setup-helm@2f5e7bc67f1f9972ab16657bb795f36d8f04de0e # v5.1.0
+        with:
+          version: v4.3.3
+
+      - name: Build images
+        run: |
+          for service in $SERVICES; do
+            docker build --build-arg SERVICE="$service" -t "transfer-ledger/$service:ci" .
+          done
+
+      - uses: aquasecurity/setup-trivy@81e514348e19b6112ce2a7e3ecbafe19c1e1f567 # v0.3.1
+        with:
+          version: v0.77.0
+          cache: true
+
+      - name: Scan images
+        run: |
+          for service in $SERVICES; do
+            # For reading. Serious ones without a repair would only stop us, and nobody could do anything.
+            trivy image --quiet --ignore-unfixed --severity HIGH,CRITICAL "transfer-ledger/$service:ci"
+            trivy image --quiet --ignore-unfixed --severity CRITICAL --exit-code 1 --format json --output /dev/null "transfer-ledger/$service:ci"
+          done
+
+      - name: Create a temporary cluster
+        uses: helm/kind-action@ea822c7bf1874f08e5a491df991c228edffc3376 # v1.15.2
+        with:
+          version: v0.33.0
+          node_image: kindest/node:v1.36.4@sha256:099e049362a1526b2db71494e1947aae99bd16290d7c895f2b7ea312e3cbfaed
+          cluster_name: ci
+
+      - name: Load images into the cluster
+        run: kind load docker-image transfer-ledger/{ledger-api,statement-service,bank-simulator}:ci --name ci
+
+      - name: Create secrets that exist only in this run
+        run: |
+          kubectl apply -f helm/test-cluster/namespace.yaml
+          kubectl config set-context --current --namespace "$NAMESPACE"
+          ledger_owner="$(openssl rand -hex 16)" ledger_service="$(openssl rand -hex 16)"
+          statement_owner="$(openssl rand -hex 16)" statement_service="$(openssl rand -hex 16)"
+          kubectl create configmap database-setup --from-file=db/setup.sh --from-file=db/setup.sql
+          kubectl create secret generic database-setup \
+            --from-literal=POSTGRES_PASSWORD="$(openssl rand -hex 16)" \
+            --from-literal=LEDGER_OWNER_PASSWORD="$ledger_owner" \
+            --from-literal=LEDGER_SERVICE_PASSWORD="$ledger_service" \
+            --from-literal=STATEMENT_OWNER_PASSWORD="$statement_owner" \
+            --from-literal=STATEMENT_SERVICE_PASSWORD="$statement_service"
+          kubectl create secret generic database-owners \
+            --from-literal=ledger-owner-password="$ledger_owner" \
+            --from-literal=statement-owner-password="$statement_owner"
+          kubectl create secret generic ledger-api \
+            --from-literal=db-password="$ledger_service" \
+            --from-literal=redis-url=redis://redis:6379 \
+            --from-literal=bank-api-key="$(openssl rand -hex 32)"
+          kubectl create secret generic statement-service \
+            --from-literal=db-password="$statement_service" \
+            --from-literal=redis-url=redis://redis:6379
+          bash scripts/new-signing-key.sh "$RUNNER_TEMP/keys"
+          kubectl create secret generic signing-keys --from-file="$RUNNER_TEMP/keys"
+
+      - name: Start the database, Kafka, Redis and the simulated bank
+        run: |
+          kubectl apply -f helm/test-cluster/platform.yaml
+          for name in postgres kafka redis bank-simulator; do
+            kubectl rollout status "deployment/$name" --timeout=300s
+          done
+
+      - name: Install the chart
+        run: |
+          helm upgrade --install transfer-ledger helm/transfer-ledger --namespace "$NAMESPACE" \
+            -f helm/test-cluster/values.yaml --timeout 5m
+          for name in ledger-api statement-service; do
+            kubectl rollout status "deployment/$name" --timeout=300s
+          done
+
+      - name: Smoke test
+        run: |
+          kubectl port-forward service/ledger-api 3200:3200 &
+          kubectl port-forward service/statement-service 3201:3201 &
+          for port in 3200 3201; do
+            curl --silent --fail --output /dev/null --retry 20 --retry-delay 1 --retry-all-errors \
+              "http://localhost:$port/actuator/health/readiness"
+          done
+          bash scripts/try-it.sh
+
+      - name: Show what went wrong
+        if: failure()
+        run: |
+          kubectl get pods,jobs,events --namespace "$NAMESPACE" || true
+          for name in deployment/{postgres,kafka,redis,bank-simulator,ledger-api,statement-service} job/{ledger-api,statement-service}-migrate; do
+            echo "== $name"
+            kubectl logs "$name" --namespace "$NAMESPACE" --tail=100 || true
+          done
+
+      - name: Keep the images that passed
+        if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main'
+        run: docker save transfer-ledger/ledger-api:ci transfer-ledger/statement-service:ci | gzip > images.tar.gz
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main'
+        with:
+          name: images
+          path: images.tar.gz
+          compression-level: 0
+          retention-days: 1
+
+  # Only when somebody starts the workflow by hand. A job of its own, because only this one may write, and it runs no
+  # code of the project.
+  publish:
+    needs: deploy
+    if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      packages: write
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: images
+      - name: Publish exactly the images that were tested
+        env:
+          TOKEN: ${{ github.token }}
+        run: |
+          docker load --input images.tar.gz
+          echo "$TOKEN" | docker login ghcr.io --username "$GITHUB_ACTOR" --password-stdin
+          for service in ledger-api statement-service; do
+            image="ghcr.io/${GITHUB_REPOSITORY_OWNER,,}/transfer-ledger/$service"
+            docker tag "transfer-ledger/$service:ci" "$image:$GITHUB_SHA"
+            docker push "$image:$GITHUB_SHA"
+          done

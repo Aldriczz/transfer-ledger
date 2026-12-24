@@ -1,0 +1,31 @@
+def ledgerJar = project(':ledger-api').layout.buildDirectory.file('libs/ledger-api.jar')
+def statementJar = project(':statement-service').layout.buildDirectory.file('libs/statement-service.jar')
+def bankJar = project(':bank-simulator').layout.buildDirectory.file('libs/bank-simulator.jar')
+
+dependencies {
+	implementation testFixtures(project(':common'))
+	implementation 'org.apache.kafka:kafka_2.13'
+	implementation 'org.apache.kafka:kafka-server'
+	implementation 'org.springframework:spring-core'
+	implementation 'io.zonky.test:embedded-postgres'
+	runtimeOnly 'org.postgresql:postgresql'
+	runtimeOnly 'org.slf4j:slf4j-simple'
+}
+
+tasks.register('demo', JavaExec) {
+	description = 'Runs all services with PostgreSQL and Kafka, without Docker.'
+	group = 'application'
+	dependsOn ':ledger-api:bootJar', ':statement-service:bootJar', ':bank-simulator:bootJar'
+	mainClass = 'dev.aldric.demo.Demo'
+	classpath = sourceSets.main.runtimeClasspath
+	maxHeapSize = '384m'
+	systemProperty 'java.io.tmpdir', temporaryDir
+	// The logger prints errors only, so the instructions stay readable.
+	systemProperty 'org.slf4j.simpleLogger.defaultLogLevel', 'error'
+	// Kafka's own warning about a future Java version.
+	jvmArgs '--sun-misc-unsafe-memory-access=allow'
+	standardInput = System.in
+	args ledgerJar.get().asFile, statementJar.get().asFile, bankJar.get().asFile,
+			layout.buildDirectory.dir('logs').get().asFile,
+			rootProject.file('tools'), file('jaeger.yaml'), project.hasProperty('load-test') ? 'load-test' : 'people'
+}

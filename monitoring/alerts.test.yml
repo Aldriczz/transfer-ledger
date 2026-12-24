@@ -1,0 +1,196 @@
+# Run with: tools/prometheus/promtool test rules monitoring/alerts.test.yml
+rule_files:
+  - ../helm/transfer-ledger/files/alerts.yml
+
+evaluation_interval: 15s
+
+# Most tests give no "up", so ServiceGone fires in them. They leave it out, and it has a test of its own.
+tests:
+  - name: A payout without a result is reported after a minute, and again not when it is finished
+    interval: 15s
+    input_series:
+      # Two instances see the same payout. That is one alert, not two.
+      - series: ledger_payouts_stuck{instance="a"}
+        values: 0x3 1x11 0x10
+      - series: ledger_payouts_stuck{instance="b"}
+        values: 0x3 1x11 0x10
+    alert_rule_test:
+      - {eval_time: 1m45s, alertname: PayoutsStuck, exp_alerts: []}
+      - eval_time: 2m
+        alertname: PayoutsStuck
+        exp_alerts:
+          - exp_labels: {severity: ticket}
+            exp_annotations:
+              summary: 1 payouts have no result
+              action: Look at the last problem on the operations page. When the bank is away, wait. The money is set aside and nothing is paid twice.
+      - {eval_time: 4m, alertname: PayoutsStuck, exp_alerts: []}
+
+  - name: A payout that needs a person
+    interval: 15s
+    input_series:
+      - series: ledger_payouts_need_person
+        values: 2x20
+    promql_expr_test:
+      - expr: count(ALERTS{alertname="PayoutNeedsPerson", alertstate="firing"})
+        eval_time: 2m
+        exp_samples: [{labels: "{}", value: 1}]
+
+  - name: The bank is silent for most questions
+    interval: 15s
+    input_series:
+      - series: ledger_payouts_attempts_total{outcome="no_clear_answer"}
+        values: 0+3x20
+      - series: ledger_payouts_attempts_total{outcome="paid"}
+        values: 0+1x20
+    alert_rule_test:
+      - eval_time: 4m
+        alertname: BankGivesNoAnswers
+        exp_alerts:
+          - exp_labels: {severity: page}
+            exp_annotations:
+              summary: 75% of the questions to the bank get no clear answer
+              action: Ask the bank whether it has a problem. New payouts wait with their money set aside.
+
+  - name: No payouts at all is not a silent bank
+    interval: 15s
+    input_series:
+      - series: ledger_payouts_attempts_total{outcome="no_clear_answer"}
+        values: 5x20
+    alert_rule_test:
+      - {eval_time: 4m, alertname: BankGivesNoAnswers, exp_alerts: []}
+
+  - name: Books that do not balance page at once, also when only one instance has seen it
+    interval: 15s
+    input_series:
+      - series: ledger_books_balanced{instance="a"}
+        values: 1x4 0x4
+      - series: ledger_books_balanced{instance="b"}
+        values: 1x8
+    promql_expr_test:
+      - expr: ALERTS{alertname="BooksDoNotBalance"}
+        eval_time: 1m
+        exp_samples: []
+      - expr: count(ALERTS{alertname="BooksDoNotBalance", alertstate="firing", severity="page"})
+        eval_time: 1m15s
+        exp_samples: [{labels: "{}", value: 1}]
+
+  - name: Before the first check the books are unknown, which is not an alert until the check is old
+    interval: 1m
+    input_series:
+      - series: ledger_books_balanced
+        values: NaN NaN NaN
+      - series: ledger_books_check_age_seconds
+        values: 0+60x70
+    alert_rule_test:
+      - {eval_time: 2m, alertname: BooksDoNotBalance, exp_alerts: []}
+      - {eval_time: 59m, alertname: ChecksAreOld, exp_alerts: []}
+      - eval_time: 61m
+        alertname: ChecksAreOld
+        exp_alerts:
+          - exp_labels: {severity: ticket}
+            exp_annotations:
+              summary: The books or the statement of the bank were not checked for an hour
+              action: The log of ledger-api says why. While this one is active, the other alerts of this group say nothing about the present.
+
+  - name: A statement of the bank that differs, and money that a customer has twice
+    interval: 15s
+    input_series:
+      - series: ledger_bank_statement_differences
+        values: 2x20
+      - series: ledger_bank_statement_restarted
+        values: 1x20
+      - series: ledger_money_missing
+        values: 30000x20
+      - series: ledger_bank_statement_age_seconds
+        values: 7200x20
+    promql_expr_test:
+      - expr: count by (alertname) (ALERTS{alertstate="firing", alertname!="ServiceGone"})
+        eval_time: 3m
+        exp_samples:
+          - {labels: '{alertname="BankStatementDiffers"}', value: 1}
+          - {labels: '{alertname="BankStatementStartedAgain"}', value: 1}
+          - {labels: '{alertname="CustomerHasMoneyTwice"}', value: 1}
+          - {labels: '{alertname="ChecksAreOld"}', value: 1}
+
+  - name: Events that wait, events that nobody reads, and events that nobody can read
+    interval: 1m
+    input_series:
+      - series: ledger_outbox_lag_seconds
+        values: 0+20x20
+      - series: kafka_consumer_fetch_manager_records_lag{topic="ledger.transfer-completed", partition="0"}
+        values: 600x20
+      - series: kafka_consumer_fetch_manager_records_lag{topic="ledger.transfer-completed", partition="1"}
+        values: 600x20
+      # Another topic does not count.
+      - series: kafka_consumer_fetch_manager_records_lag{topic="ledger.transfer-completed-dlt", partition="1"}
+        values: 0x20
+      - series: statement_dead_letters
+        values: 0x9 1x10
+    promql_expr_test:
+      - expr: count by (alertname) (ALERTS{alertstate="firing", alertname!="ServiceGone"})
+        eval_time: 1m
+        exp_samples: []
+      - expr: count by (alertname) (ALERTS{alertstate="firing", alertname!="ServiceGone"})
+        eval_time: 11m
+        exp_samples:
+          - {labels: '{alertname="EventsAreLate"}', value: 1}
+          - {labels: '{alertname="StatementsAreBehind"}', value: 1}
+          - {labels: '{alertname="DeadLetters"}', value: 1}
+
+  - name: Errors and slow answers of one service
+    interval: 1m
+    input_series:
+      - series: http_server_requests_seconds_count{job="ledger-api", status="200", uri="/transfers"}
+        values: 0+95x20
+      - series: http_server_requests_seconds_count{job="ledger-api", status="503", uri="/transfers"}
+        values: 0+5x20
+      - series: http_server_requests_seconds_count{job="statement-service", status="404", uri="/accounts/{id}/statement"}
+        values: 0+100x20
+      - series: http_server_requests_seconds_bucket{job="ledger-api", uri="/transfers", le="0.5"}
+        values: 0+90x20
+      - series: http_server_requests_seconds_bucket{job="ledger-api", uri="/transfers", le="1.0"}
+        values: 0+100x20
+      - series: http_server_requests_seconds_bucket{job="ledger-api", uri="/transfers", le="+Inf"}
+        values: 0+100x20
+      - series: http_server_requests_seconds_bucket{job="statement-service", uri="/accounts/{id}/statement", le="0.5"}
+        values: 0+100x20
+      - series: http_server_requests_seconds_bucket{job="statement-service", uri="/accounts/{id}/statement", le="+Inf"}
+        values: 0+100x20
+    promql_expr_test:
+      - expr: count by (alertname, job) (ALERTS{alertstate="firing", alertname!="ServiceGone"})
+        eval_time: 15m
+        exp_samples:
+          - {labels: '{alertname="ManyErrors", job="ledger-api"}', value: 1}
+          - {labels: '{alertname="SlowAnswers", job="ledger-api"}', value: 1}
+
+  - name: A service that is down, and Redis that is away
+    interval: 15s
+    input_series:
+      - series: up{job="ledger-api", instance="a"}
+        values: 0x20
+      - series: up{job="ledger-api", instance="b"}
+        values: 1x20
+      - series: redis_up
+        values: 0x20
+    promql_expr_test:
+      - expr: count by (alertname, instance) (ALERTS{alertstate="firing", alertname!="ServiceGone"})
+        eval_time: 3m
+        exp_samples:
+          - {labels: '{alertname="ServiceDown", instance="a"}', value: 1}
+          - {labels: '{alertname="RedisIsAway"}', value: 1}
+
+  - name: A service without any instance, which the rule about a service that is down cannot see
+    interval: 15s
+    input_series:
+      - series: up{job="ledger-api", instance="a"}
+        values: 1x20
+      # Its last pod disappears after two minutes.
+      - series: up{job="statement-service", instance="b"}
+        values: 1x8 stale
+    promql_expr_test:
+      - expr: ALERTS{alertname=~"Service.*"}
+        eval_time: 2m
+        exp_samples: []
+      - expr: count by (alertname, job, severity) (ALERTS{alertname=~"Service.*", alertstate="firing"})
+        eval_time: 4m
+        exp_samples: [{labels: '{alertname="ServiceGone", job="statement-service", severity="page"}', value: 1}]

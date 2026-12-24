@@ -1,0 +1,7 @@
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: transfer-ledger
+  labels:
+    # The cluster refuses pods in this namespace that ask for more rights than they need.
+    pod-security.kubernetes.io/enforce: restricted

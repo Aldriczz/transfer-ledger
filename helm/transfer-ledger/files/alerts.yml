@@ -1,0 +1,129 @@
+# Rules for Prometheus. The chart uses this file too, so there is one copy.
+# "page": money may be wrong, or customers get errors. Somebody has to look now.
+# "ticket": it can wait until the next working hour.
+# Every instance reports the same number from the database, so max() keeps one of them.
+groups:
+  - name: books
+    rules:
+      - alert: BooksDoNotBalance
+        expr: min(ledger_books_balanced) == 0
+        labels: {severity: page}
+        annotations:
+          summary: The books do not balance
+          action: Press "Check every posting" on the operations page. It names the accounts and transfers that are wrong. Stop deployments until the cause is known.
+      - alert: BankStatementDiffers
+        expr: max(ledger_bank_statement_differences) > 0
+        for: 2m
+        labels: {severity: page}
+        annotations:
+          summary: "The bank and the books differ in {{ $value }} payments"
+          action: The operations page lists them under "Statement of the bank". Nothing is corrected automatically.
+      - alert: BankStatementStartedAgain
+        expr: max(ledger_bank_statement_restarted) > 0
+        labels: {severity: page}
+        annotations:
+          summary: The line numbers of the bank's statement went back, so payments may be missing in the comparison
+          action: Ask the bank what happened, and compare the payments since then by hand. Then clear it on the operations page.
+      - alert: CustomerHasMoneyTwice
+        expr: max(ledger_money_missing) > 0
+        labels: {severity: ticket}
+        annotations:
+          summary: "Rp {{ $value }} was given back to customers and then paid by the bank after all"
+          action: The payouts are on the operations page under "Decided by two people". Talk to the customers.
+      - alert: ChecksAreOld
+        expr: max(ledger_books_check_age_seconds) > 3600 or max(ledger_bank_statement_age_seconds) > 3600
+        labels: {severity: ticket}
+        annotations:
+          summary: The books or the statement of the bank were not checked for an hour
+          action: The log of ledger-api says why. While this one is active, the other alerts of this group say nothing about the present.
+
+  - name: payouts
+    rules:
+      - alert: PayoutsStuck
+        expr: max(ledger_payouts_stuck) > 0
+        for: 1m
+        labels: {severity: ticket}
+        annotations:
+          summary: "{{ $value }} payouts have no result"
+          action: Look at the last problem on the operations page. When the bank is away, wait. The money is set aside and nothing is paid twice.
+      - alert: PayoutNeedsPerson
+        expr: max(ledger_payouts_need_person) > 0
+        for: 1m
+        labels: {severity: ticket}
+        annotations:
+          summary: "{{ $value }} payouts will probably not finish by themselves"
+          action: Ask the bank by phone or mail. Then one operator proposes the result, and another one approves it.
+      - alert: BankGivesNoAnswers
+        expr: |
+          sum(rate(ledger_payouts_attempts_total{outcome="no_clear_answer"}[2m]))
+            / sum(rate(ledger_payouts_attempts_total[2m])) > 0.5
+        for: 1m
+        labels: {severity: page}
+        annotations:
+          summary: "{{ $value | humanizePercentage }} of the questions to the bank get no clear answer"
+          action: Ask the bank whether it has a problem. New payouts wait with their money set aside.
+
+  - name: events
+    rules:
+      - alert: EventsAreLate
+        expr: max(ledger_outbox_lag_seconds) > 30
+        for: 1m
+        labels: {severity: ticket}
+        annotations:
+          summary: "The oldest event has been waiting for {{ $value | humanizeDuration }}"
+          action: Check Kafka. Transfers still work, and the events are sent when it is back.
+      - alert: StatementsAreBehind
+        expr: sum(kafka_consumer_fetch_manager_records_lag{topic="ledger.transfer-completed"}) > 1000
+        for: 5m
+        labels: {severity: ticket}
+        annotations:
+          summary: "{{ $value }} events are not in the statements yet"
+          action: Check statement-service and its database.
+      - alert: DeadLetters
+        expr: max(statement_dead_letters) > 0
+        labels: {severity: ticket}
+        annotations:
+          summary: "{{ $value }} events could not be read"
+          action: GET /operations/dead-letters of statement-service shows the reason. Repair the cause, then resend them.
+
+  - name: services
+    rules:
+      - alert: ServiceDown
+        expr: up{job=~"ledger-api|statement-service"} == 0
+        for: 1m
+        labels: {severity: page}
+        annotations:
+          summary: "{{ $labels.job }} at {{ $labels.instance }} does not answer"
+          action: Look at its log and at its database.
+      # The rule above needs an instance that Prometheus knows. When the last one is gone, there is nothing to compare.
+      - alert: ServiceGone
+        expr: absent(up{job="ledger-api"}) or absent(up{job="statement-service"})
+        for: 1m
+        labels: {severity: page}
+        annotations:
+          summary: "Prometheus knows no instance of {{ $labels.job }}"
+          action: Look whether the deployment has pods, and whether Prometheus finds them.
+      - alert: ManyErrors
+        expr: |
+          sum by (job) (rate(http_server_requests_seconds_count{status=~"5.."}[5m]))
+            / sum by (job) (rate(http_server_requests_seconds_count[5m])) > 0.01
+        for: 5m
+        labels: {severity: page}
+        annotations:
+          summary: "{{ $value | humanizePercentage }} of the requests to {{ $labels.job }} fail"
+          action: Look for errors in its log. A 503 with the code "busy" means that one account is locked for too long.
+      - alert: SlowAnswers
+        expr: |
+          histogram_quantile(0.95, sum by (job, le) (rate(http_server_requests_seconds_bucket{uri!~"/actuator.*"}[5m]))) > 0.5
+        for: 5m
+        labels: {severity: ticket}
+        annotations:
+          summary: "5% of the requests to {{ $labels.job }} take longer than {{ $value | humanizeDuration }}"
+          action: Look at the slow traces, and at the locks in the database.
+      - alert: RedisIsAway
+        expr: min(redis_up) == 0
+        for: 1m
+        labels: {severity: ticket}
+        annotations:
+          summary: Redis does not answer
+          action: Sign-in still works. Until Redis is back, a logout does not end a token, and each instance counts the limits alone.

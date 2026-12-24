@@ -1,0 +1,6 @@
+# Linux containers run the scripts, also when somebody checks this out on Windows.
+* text=auto eol=lf
+*.bat text eol=crlf
+*.jar binary
+*.png binary
+*.woff2 binary

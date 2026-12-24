@@ -1,0 +1,39 @@
+# Jaeger for the demo: receives traces over OTLP/HTTP and shows them. Everything stays in memory.
+# The built-in configuration opens its web page to the whole network, so both addresses are set here.
+service:
+  extensions: [jaeger_storage, jaeger_query]
+  pipelines:
+    traces:
+      receivers: [otlp]
+      processors: [batch]
+      exporters: [jaeger_storage_exporter]
+  telemetry:
+    metrics:
+      level: none
+
+extensions:
+  jaeger_storage:
+    backends:
+      memory_storage:
+        memory:
+          max_traces: 10000
+  jaeger_query:
+    storage:
+      traces: memory_storage
+    http:
+      endpoint: 127.0.0.1:16686
+    grpc:
+      endpoint: 127.0.0.1:16685
+
+receivers:
+  otlp:
+    protocols:
+      http:
+        endpoint: 127.0.0.1:4318
+
+processors:
+  batch:
+
+exporters:
+  jaeger_storage_exporter:
+    trace_storage: memory_storage
