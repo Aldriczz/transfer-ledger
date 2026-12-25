@@ -318,14 +318,12 @@ It needs no secret and no cloud account. Every action is fixed to a commit.
 
 ## Not run yet
 
-These parts were checked with offline tools only:
+- The Terraform code has passed `terraform validate` and tests with invented answers from AWS. It was never applied, so nothing says yet that AWS accepts every value.
+- `docker-compose.yml` was never started. The images were built and scanned by [the workflow](https://github.com/Aldriczz/transfer-ledger/actions/workflows/ci.yml), which also installed the chart in a temporary Kubernetes cluster and ran `try-it.sh` there.
+- The chart has seen only that cluster: one machine, for a few minutes, with no load. Nobody has watched yet whether its autoscaler works, whether its network rules block what they should, or how an upgrade goes.
+- The job that publishes images has never run.
 
-- the Dockerfile and docker-compose.yml: no image has been built
-- the Helm chart: `helm lint`, `helm template` and kubeconform, but never installed in a cluster
-- the Terraform code: `terraform validate` and tests with invented answers from AWS. It was never applied, so nothing says yet that AWS accepts every value
-- the GitHub Actions workflow: actionlint. It has never run
-
-The project has never been deployed.
+The project has never been deployed for anybody to use.
 
 **Two instances side by side** ran once, with a script that is not in this repository. Two `ledger-api` processes shared one database under load, and one of them was killed hard, twice. Afterwards the bank and the ledger both said that Rp 88,800 had been paid out, and 8,380 postings matched 8,380 statement lines. That was before the decisions by two people and the bank statement existed. The tests in the repository cover the case with parallel workers in one process, and the limits and ended tokens with two instances.
 
