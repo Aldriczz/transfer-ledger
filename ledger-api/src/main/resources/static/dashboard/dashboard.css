@@ -89,6 +89,7 @@ section { padding-bottom: 2rem; min-width: 0; }
 .decisions li, .differences li { padding: .5rem .625rem; overflow-wrap: anywhere; }
 .decisions li:nth-child(odd), .differences li:nth-child(odd) { background: var(--band); }
 #read-statement { margin-top: .625rem; }
+#restart { display: grid; gap: .625rem; justify-items: start; margin-top: .75rem; }
 #missing { margin-top: .75rem; }
 
 dialog { width: min(32rem, calc(100% - 2rem)); padding: 1.25rem; background: var(--paper); color: var(--ink); border: 1px solid var(--edge); border-radius: 3px; }
