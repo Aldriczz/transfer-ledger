@@ -280,7 +280,7 @@ Sixteen rules in [alerts.yml](helm/transfer-ledger/files/alerts.yml) say that cu
 
 `promtool test rules` plays invented numbers against them. A misspelled name would never fire and never fail there. So `BooksMonitorTest` reads the names of the ledger's own metrics from the rules and looks for them in the running service. `PayoutTest` and `StatementTest` look for the names about answers of the bank, dead letters and unread events. The names that Prometheus and Spring give are not checked this way, except for the answer times.
 
-**Tried on one computer, twice.** With the demo and steady small payouts running, the simulated bank was set to *Offline*. `BankGivesNoAnswers` fired after 76 seconds in both runs, and `PayoutsStuck` after 90 seconds. After the repair, all waiting payouts were paid, and both alerts had ended within 82 and 89 seconds. The rules wait a minute before they fire, so that a short hiccup wakes nobody. Alertmanager shows them on its page and sends them nowhere, because there is nobody to call.
+**Tried on one computer, three times.** With the demo and steady small payouts running, the simulated bank was set to *Offline*. `BankGivesNoAnswers` fired after 76 or 77 seconds, and `PayoutsStuck` after 90 or 91 seconds. After the repair, both alerts had ended within 82 to 90 seconds. In the last run `RedisIsAway` fired too, because no Redis was running. The rules wait a minute before they fire, so that a short hiccup wakes nobody. Alertmanager shows them on its page and sends them nowhere, because there is nobody to call.
 
 ![The dashboard while the bank is offline](docs/dashboard.png)
 
