@@ -222,6 +222,8 @@ In the tests, a crash is imitated by stopping between two steps, not by killing 
 
 **The question.** A payment is answered at once, but the statement of the customer is written later: the ledger sends an event to Kafka, and the statement service reads it. Does that keep up when many payments arrive? A test that looks only at response times would not notice if it did not. So this one makes a payment, looks at the statement until the payment is there, and waits at the end until everything has been read.
 
+All numbers here are from the version before the decisions by two people, the bank statement, Redis and the separate database users. What these cost has not been measured yet.
+
 ### Two bottlenecks
 
 **1. The ledger sent events too slowly.** At 300 payments a second, every payment was answered in about 2 ms, and the queue of unsent events grew by 200 a second. The publisher sent one event, waited for Kafka's confirmation and then sent the next. The Kafka client also holds each message for 5 ms to collect others (`linger.ms`), and there never was another. The fix: hand 100 events to the client, then wait for all confirmations.
